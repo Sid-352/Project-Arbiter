@@ -187,6 +187,7 @@ pub fn spawn(
                 .await;
 
             let mut abort_rx = abort_rx; // make mutable to use in loop
+            let mut panicked = false;
 
             for (idx, node) in nodes.iter().enumerate() {
                 if abort_rx.try_recv().is_ok() {
@@ -214,20 +215,33 @@ pub fn spawn(
                     let _ = event_tx
                         .send(RunEvent::Panic("Engine halt: Malformed decree data".into()))
                         .await;
+                    panicked = true;
                     break;
                 };
 
                 interpolate_action(&mut action.action_type, &context);
 
                 if action.delay_ms > 0 {
-                    tokio::time::sleep(std::time::Duration::from_millis(action.delay_ms)).await;
+                    tokio::select! {
+                        () = tokio::time::sleep(std::time::Duration::from_millis(action.delay_ms)) => {}
+                        _ = &mut abort_rx => {
+                            warn!("Runner: sequence aborted during pre-action delay");
+                            break;
+                        }
+                    }
                 }
 
                 if let ActionType::Wait(ms) = action.action_type {
                     if dry_run {
                         info!("[DRY-RUN] Would wait for {ms} ms (execution bypassed)");
                     } else {
-                        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                        tokio::select! {
+                            () = tokio::time::sleep(std::time::Duration::from_millis(ms)) => {}
+                            _ = &mut abort_rx => {
+                                warn!("Runner: sequence aborted during wait");
+                                break;
+                            }
+                        }
                     }
                     let _ = event_tx.send(RunEvent::Progress(idx)).await;
                     continue;
@@ -267,6 +281,7 @@ pub fn spawn(
                             );
                             Ok(())
                         } else {
+                            filter.mark(inscribe::ensure_file_path(source, destination));
                             let r = inscribe::move_file(source, destination, &trusted_roots).await;
                             if let Ok(ref final_dst) = r {
                                 filter.mark(final_dst);
@@ -286,6 +301,7 @@ pub fn spawn(
                             );
                             Ok(())
                         } else {
+                            filter.mark(inscribe::ensure_file_path(source, destination));
                             let r = inscribe::copy_file(source, destination, &trusted_roots).await;
                             if let Ok((ref final_dst, _)) = r {
                                 filter.mark(final_dst);
@@ -353,14 +369,17 @@ pub fn spawn(
                             label = node.label
                         )))
                         .await;
+                    panicked = true;
                     break;
                 }
 
                 let _ = event_tx.send(RunEvent::Progress(idx)).await;
             }
 
-            // Always signal Done so the Atlas doesn't get stuck in Yielded state.
-            let _ = event_tx.send(RunEvent::Done).await;
+            // Signal Done only when not panicked so Faulted stays latched until reset.
+            if !panicked {
+                let _ = event_tx.send(RunEvent::Done).await;
+            }
         }
     });
 }

@@ -66,7 +66,7 @@ where
     }
 }
 
-fn ensure_file_path(src: &Path, dst: &Path) -> PathBuf {
+pub fn ensure_file_path(src: &Path, dst: &Path) -> PathBuf {
     let mut final_dst = dst.to_path_buf();
 
     // Check if dst is a directory or intended to be one (ends with slash)

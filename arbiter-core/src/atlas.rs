@@ -174,6 +174,7 @@ impl Atlas {
         }
         self.state = EngineState::Idle;
         self.active_decree_id = None;
+        self.pending_summons.clear();
         let _ = log_broadcast.send(LogEntry {
             time: chrono::Utc::now().to_rfc3339(),
             tag: "ATLAS".into(),
@@ -421,11 +422,16 @@ impl Atlas {
                                 ledger.wards.iter().map(|w| w.path.to_string_lossy().to_string())
                             );
 
-                            // Hot-reload File Watchers
+                            // Hot-reload File Watchers (keep process and clipboard watchers alive)
                             info!("Atlas: terminating active ward monitors");
-                            for (_, stop_tx) in self.active_watchers.drain() {
-                                let _ = stop_tx.send(());
-                            }
+                            self.active_watchers.retain(|key, stop_tx| {
+                                if key.starts_with("proc:") || key == "clipboard" {
+                                    true
+                                } else {
+                                    let _ = stop_tx.send(());
+                                    false
+                                }
+                            });
 
                             info!("Atlas: booting new ward monitors");
                             for ward in &ledger.wards {
@@ -698,6 +704,7 @@ impl Atlas {
             let _ = tx.send(());
         }
         self.state = EngineState::Yielded;
+        self.pending_summons.clear();
         let msg = "Human presence detected — yielding.";
         push_log(
             &self.engine_logs,
