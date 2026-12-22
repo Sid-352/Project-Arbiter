@@ -3,14 +3,14 @@
 [![CI](https://github.com/Sid-352/Project-Vassal/actions/workflows/ci.yml/badge.svg)](https://github.com/Sid-352/Project-Vassal/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Sid-352/Project-Vassal?label=release)](https://github.com/Sid-352/Project-Vassal/releases/latest)
 
-Arbiter is a deterministic system orchestration and automation engine. It acts as a silent background service designed to perform physical and system-level workflows reliably. It prioritizes security, stability, and protection against unbounded behavior. I made it to more or less execute scripts that I don't wish to open the terminal for, to arrange my downloads and to perform other repetitive tasks.
+Arbiter is a static system automation engine. It works as a silent background service designed to perform physical and system level workflows reliably. It prioritizes security, stability, and protection against unbounded behavior. It was created to primarily execute scripts that remain too broad to use the terminal for, to arrange downloads and to perform other repetitive tasks.
 
 ## Why Arbiter?
-In my experience, simple Bash scripts and Task Scheduler sometimes fail to provide the necessary hardware context or stateful evaluation required for complex workflows. Also I have had had issues with AHK a lot of times. 
+In my experience, simple Bash scripts and Task Scheduler sometimes fail to provide the necessary hardware context or stateful evaluation required for complex workflows. Furthermore; I have had issues with AutoHotKey many a times. 
 
 ## Core Philosophy
 
-* **D-FSM**: Actions follow rigid and explicitly defined FSMs such that execution paths and procedures are strictly bounded.
+* **State Machine based**: Actions follow rigid and explicitly defined FSMs such that execution paths and procedures are strictly bounded.
 * **Headless by default**: Arbiter operates primarily as a silent background tray application. File system hooks, hotkey triggers, and hardware queues function independently of a visual interface.
 
 ## Architecture
@@ -46,8 +46,8 @@ Arbiter is pretty much prevented by design from operating beyond user defined co
 > [!WARNING]
 > Security Boundaries are hard-coded into the engine execution pipeline. Failure to authorize paths or binaries will result in an error.
 
-1. **Jail Guard**: All disk operations are clamped to a user-defined whitelist of trusted root paths.
-2. **Execution Guard**: Arbitrary shell and process executions are strictly bounded by a pre-calculated whitelist.
+1. **Jail Guard**: All disk operations are clamped to a user defined whitelist of trusted root paths.
+2. **Execution Guard**: Arbitrary shell and process executions are strictly bounded by a pre calculated whitelist.
 3. **Hardware Guard**: Coordinate constraints enforce bounding pointer logic within known monitor dimensions.
 4. **Steady State Filter**: Automatic filesystem observation ignores file modifications issued by Arbiter itself.
 5. **Interference Guard**: Detects human presence and enforces a grace period to prevent collisions between the user and automation.
@@ -56,7 +56,7 @@ Arbiter is pretty much prevented by design from operating beyond user defined co
 ## Getting Started and Installation
 
 > [!NOTE]
-> Arbiter uses a low-level Win32 API (WH_KEYBOARD_LL) to capture global hotkeys and spawn detached shell processes. Pre-compiled binaries in the zip file may be flagged by Windows Defender heuristics. For a frictionless experience, download the pre-compiled binaries via the powershell command below, compile locally using cargo install or add an explicit folder exclusion in Windows Security.
+> Arbiter uses a low level Win32 API (WH_KEYBOARD_LL) to capture global hotkeys and spawn detached shell processes. Pre-compiled binaries in the zip file may be flagged by Windows Defender heuristics. For a frictionless experience, download the pre-compiled binaries via the powershell command below, compile locally using cargo install or add an explicit folder exclusion in Windows Security.
 
 ### Prerequisites
 
@@ -136,4 +136,4 @@ MIT License
 ## Future Plans
 
 - Conditional logic in the Decree sequence editor (branching steps based on analytical ward data).
-- Enhanced Perception: Specialized analytical gates for deep-tissue file inspection (MIME, SHA-256).
+- Enhanced Perception: Specialized analytical gates for deeper file inspection (MIME, SHA-256).

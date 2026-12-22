@@ -1,8 +1,8 @@
 # Contributing to Project Arbiter
 
-First off, thanks for taking an interest in Arbiter! Whether you're here for NSoC or just because you like automation, I'm more than glad to have you here.
+First off, thanks for taking an interest in Arbiter!
 
-Arbiter is built to be lean, secure, and human-aware. What I would want is clean, readable, and performant code. Don't be afraid to question my design decisions, either. It helps me see the flaws in my logic.
+Arbiter is built to be lean, secure, and ver much human-aware. What I would want is clean, readable, and performant code. Don't be afraid to question my design decisions, either. It helps me see the flaws in my logic.
 
 ---
 
