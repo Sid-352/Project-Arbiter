@@ -10,6 +10,7 @@ use tray_icon::{
 struct TrayIcons {
     idle: tray_icon::Icon,
     executing: tray_icon::Icon,
+    paused: tray_icon::Icon,
 }
 
 #[derive(Debug)]
@@ -80,6 +81,7 @@ fn build_tray() -> Result<(TrayIcon, MenuItem, TrayIcons), Box<dyn std::error::E
     // the working directory (e.g. when launched via Windows Startup registry).
     let icon_idle_bytes = include_bytes!("../../arbiter-data/icon.ico");
     let icon_exec_bytes = include_bytes!("../../arbiter-data/icon_dot.ico");
+    let icon_pause_bytes = include_bytes!("../../arbiter-data/icon_pause.ico");
 
     let icon_idle = match load_icon_from_bytes(icon_idle_bytes) {
         Ok(icon) => icon,
@@ -97,9 +99,18 @@ fn build_tray() -> Result<(TrayIcon, MenuItem, TrayIcons), Box<dyn std::error::E
         }
     };
 
+    let icon_paused = match load_icon_from_bytes(icon_pause_bytes) {
+        Ok(icon) => icon,
+        Err(e) => {
+            tracing::error!(%e, "Failed to load embedded pause icon; using idle icon");
+            icon_idle.clone()
+        }
+    };
+
     let icons = TrayIcons {
         idle: icon_idle.clone(),
         executing: icon_executing,
+        paused: icon_paused,
     };
 
     let menu = Menu::new();
@@ -223,9 +234,10 @@ pub fn run_event_loop(
             match app_event {
                 TrayAppEvent::StatusUpdate(msg) => {
                     info!(%msg, "Tray: status update");
-                    let is_executing = msg.starts_with("Executing:");
-                    let icon = if is_executing {
+                    let icon = if msg.starts_with("Executing:") {
                         icons.executing.clone()
+                    } else if msg == "Paused" {
+                        icons.paused.clone()
                     } else {
                         icons.idle.clone()
                     };

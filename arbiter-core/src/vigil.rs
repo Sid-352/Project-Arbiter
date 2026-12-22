@@ -9,6 +9,8 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use crate::decree::{EnvContext, Summons, WardConfig, WardLayer};
+use crate::filter::ArbiterFilter;
+use crate::signet;
 
 lazy_static::lazy_static! {
     static ref COOLDOWN_MAP: Arc<Mutex<HashMap<String, Instant>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -85,8 +87,8 @@ pub fn is_write_complete(path: &str) -> bool {
 #[cfg(feature = "vigil-fs")]
 pub mod fs {
     use super::{
-        info, is_debounced, is_temp_file, mpsc, warn, DateTime, Summons, TimeZone, Utc, WardConfig,
-        WardLayer,
+        info, is_debounced, is_temp_file, mpsc, signet, warn, ArbiterFilter, DateTime, Summons,
+        TimeZone, Utc, WardConfig, WardLayer,
     };
     use globset::GlobMatcher;
     use notify::{recommended_watcher, Event, EventKind, RecursiveMode, Watcher};
@@ -94,7 +96,7 @@ pub mod fs {
 
     pub fn spawn_watcher(
         ward: WardConfig,
-        filter: crate::filter::ArbiterFilter,
+        filter: ArbiterFilter,
         tx: mpsc::Sender<Summons>,
     ) -> broadcast::Sender<()> {
         let (shutdown_tx, mut shutdown_rx) = broadcast::channel(1);
@@ -182,7 +184,7 @@ pub mod fs {
                     Ok(Ok(event))
                         if matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_)) =>
                     {
-                        let signet_config = crate::signet::load().unwrap_or_default();
+                        let signet_config = signet::load().unwrap_or_default();
 
                         for path in &event.paths {
                             let path_str = path.to_string_lossy().to_string();
@@ -192,7 +194,7 @@ pub mod fs {
                                 continue;
                             }
 
-                            if crate::signet::is_path_restricted(&signet_config, path) {
+                            if signet::is_path_restricted(&signet_config, path) {
                                 continue; // Authoritative WARN is handled inside signet::is_path_restricted
                             }
 

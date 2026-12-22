@@ -55,7 +55,6 @@ pub fn data_dir() -> PathBuf {
             || p.ends_with("arbiter-app")
             || p.ends_with("arbiter-forge")
             || p.ends_with("arbiter-bridge")
-            || p.ends_with("arbiter-inquisitor")
         {
             if let Some(root) = p.parent() {
                 let data = root.join("arbiter-data");

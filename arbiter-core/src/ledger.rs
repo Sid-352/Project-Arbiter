@@ -1,8 +1,3 @@
-//! ledger.rs — persistence engine for user-defined configuration.
-//!
-//! Handles loading and saving the decree registry and ward configurations
-//! to `arbiter-data/ledger.json`.
-
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -11,9 +6,11 @@ use tracing::{debug, info, warn};
 
 use crate::atlas::Atlas;
 use crate::decree::{
-    Decree, DecreeId, DecreeNode, EnvContext, PresenceConfig, Summons, WardConfig,
+    Decree, DecreeId, DecreeNode, EnvContext, NodeKind, PresenceConfig, Summons, WardConfig,
 };
 use crate::filter::ArbiterFilter;
+use crate::normalize_windows_path;
+use crate::{signet, vigil};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LedgerError {
@@ -86,20 +83,6 @@ fn resolve_dynamic_paths(path: &str) -> String {
     expanded
 }
 
-fn normalize_windows_path(path: &str) -> String {
-    fn is_drive_root(p: &str) -> bool {
-        let b = p.as_bytes();
-        b.len() == 3 && b[1] == b':' && b[2] == b'\\'
-    }
-
-    let resolved = resolve_dynamic_paths(path);
-    let mut out = resolved.trim().replace('/', "\\");
-    while out.ends_with('\\') && !is_drive_root(&out) {
-        out.pop();
-    }
-    out
-}
-
 fn normalize_ledger(ledger: &mut ArbiterLedger) -> bool {
     let mut changed = false;
     let mut seen_paths = HashSet::new();
@@ -108,12 +91,13 @@ fn normalize_ledger(ledger: &mut ArbiterLedger) -> bool {
     let mut normalized_wards = Vec::new();
 
     for ward in &ledger.wards {
-        let normalized_path = normalize_windows_path(&ward.path.to_string_lossy());
-        let normalized_id = normalize_windows_path(&ward.id);
+        let normalized_path =
+            normalize_windows_path(&resolve_dynamic_paths(&ward.path.to_string_lossy()));
+        let normalized_id = normalize_windows_path(&resolve_dynamic_paths(&ward.id));
         id_to_path.insert(ward.id.clone(), normalized_path.clone());
         id_to_path.insert(normalized_id.clone(), normalized_path.clone());
         path_to_path.insert(
-            normalize_windows_path(&ward.path.to_string_lossy()),
+            normalize_windows_path(&resolve_dynamic_paths(&ward.path.to_string_lossy())),
             normalized_path.clone(),
         );
 
@@ -138,8 +122,12 @@ fn normalize_ledger(ledger: &mut ArbiterLedger) -> bool {
             let normalized = id_to_path
                 .get(ward_id)
                 .cloned()
-                .or_else(|| path_to_path.get(&normalize_windows_path(ward_id)).cloned())
-                .unwrap_or_else(|| normalize_windows_path(ward_id));
+                .or_else(|| {
+                    path_to_path
+                        .get(&normalize_windows_path(&resolve_dynamic_paths(ward_id)))
+                        .cloned()
+                })
+                .unwrap_or_else(|| normalize_windows_path(&resolve_dynamic_paths(ward_id)));
             if *ward_id != normalized {
                 *ward_id = normalized;
                 changed = true;
@@ -198,7 +186,7 @@ impl DecreeDef {
 
         for node in &self.nodes {
             node_ids.insert(&node.id);
-            if node.kind() == crate::decree::NodeKind::Entry {
+            if node.kind() == NodeKind::Entry {
                 has_entry = true;
             }
         }
@@ -268,7 +256,7 @@ const fn default_recursive() -> bool {
 }
 
 pub fn load() -> Result<ArbiterLedger, LedgerError> {
-    let path = crate::signet::data_dir().join("ledger.toml");
+    let path = signet::data_dir().join("ledger.toml");
     if !path.exists() {
         info!("Ledger: file not found, using default");
         return Ok(ArbiterLedger::default());
@@ -310,7 +298,7 @@ pub fn save(ledger: &ArbiterLedger) -> Result<(), LedgerError> {
     };
     normalize_ledger(&mut out);
 
-    let path = crate::signet::data_dir().join("ledger.toml");
+    let path = signet::data_dir().join("ledger.toml");
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| LedgerError::DirCreationFailed(e.to_string()))?;
     }
@@ -340,14 +328,17 @@ pub fn apply(
         .decrees
         .iter()
         .filter_map(|d| match &d.summons {
-            SummonsDef::FileCreated { ward_id, .. } => Some(normalize_windows_path(ward_id)),
+            SummonsDef::FileCreated { ward_id, .. } => {
+                Some(normalize_windows_path(&resolve_dynamic_paths(ward_id)))
+            }
             _ => None,
         })
         .collect();
 
     // 1. Setup Wards (File System Watchers)
     for ward in &ledger.wards {
-        let normalized = normalize_windows_path(&ward.path.to_string_lossy());
+        let normalized =
+            normalize_windows_path(&resolve_dynamic_paths(&ward.path.to_string_lossy()));
         if !referenced_ward_ids.contains(&normalized) {
             debug!(path = %normalized, "Ledger: skipping unreferenced ward watcher");
             continue;
@@ -358,8 +349,7 @@ pub fn apply(
         let mut normalized_ward = ward.clone();
         normalized_ward.id = normalized.clone();
         normalized_ward.path = std::path::PathBuf::from(&normalized);
-        let stop_tx =
-            crate::vigil::fs::spawn_watcher(normalized_ward, filter.clone(), vigil_tx.clone());
+        let stop_tx = vigil::fs::spawn_watcher(normalized_ward, filter.clone(), vigil_tx.clone());
         atlas.active_watchers.insert(normalized, stop_tx);
     }
 
@@ -371,10 +361,11 @@ pub fn apply(
                 pattern,
                 recursive: _recursive,
             } => {
-                let normalized_ward_id = normalize_windows_path(ward_id);
+                let normalized_ward_id = normalize_windows_path(&resolve_dynamic_paths(ward_id));
                 // Find the ward to get the path
                 let ward = ledger.wards.iter().find(|w| {
-                    normalize_windows_path(&w.path.to_string_lossy()) == normalized_ward_id
+                    normalize_windows_path(&resolve_dynamic_paths(&w.path.to_string_lossy()))
+                        == normalized_ward_id
                 });
 
                 if let Some(w) = ward {
@@ -389,7 +380,7 @@ pub fn apply(
                 }
             }
             SummonsDef::Hotkey { combo } => {
-                let _ = crate::vigil::keys::register_hotkey(combo.clone(), vigil_tx.clone());
+                let _ = vigil::keys::register_hotkey(combo.clone(), vigil_tx.clone());
                 Summons::Hotkey {
                     combo: combo.clone(),
                     context: EnvContext::new(),
@@ -403,7 +394,7 @@ pub fn apply(
                         info!(%name, "Ledger: spawning new process watcher");
                         // Store the shutdown sender alongside fs watchers using a
                         // "proc:" prefix to avoid key collisions with Ward paths.
-                        crate::vigil::sys::spawn_watcher(name.clone(), vigil_tx.clone())
+                        vigil::sys::spawn_watcher(name.clone(), vigil_tx.clone())
                     });
                 Summons::ProcessAppeared {
                     name: name.clone(),
@@ -418,7 +409,7 @@ pub fn apply(
                         .entry("clipboard".to_string())
                         .or_insert_with(|| {
                             info!("Ledger: booting clipboard monitor");
-                            crate::vigil::clipboard::spawn_watcher(vigil_tx.clone())
+                            vigil::clipboard::spawn_watcher(vigil_tx.clone())
                         });
                 }
                 Summons::Clipboard {

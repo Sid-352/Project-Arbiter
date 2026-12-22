@@ -15,9 +15,9 @@ pub enum RunnerError {
     #[error("Hand interaction failed: {0}")]
     HandError(String),
     #[error(transparent)]
-    InscribeError(#[from] crate::inscribe::InscribeError),
+    InscribeError(#[from] inscribe::InscribeError),
     #[error(transparent)]
-    ShellError(#[from] crate::shell::ShellError),
+    ShellError(#[from] shell::ShellError),
 }
 
 pub enum ExecCmd {

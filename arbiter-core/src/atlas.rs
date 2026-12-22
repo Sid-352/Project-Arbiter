@@ -8,9 +8,12 @@ use tracing::{debug, error, info, warn};
 
 use crate::decree::{
     Decree, DecreeId, DecreeNode, EnvContext, ExecData, NodeId, NodeKind, PresenceConfig, RunEvent,
-    Summons,
+    Summons, WardConfig, WardLayer,
 };
+use crate::filter::ArbiterFilter;
+use crate::normalize_windows_path;
 use crate::protocol::{ForgeCommand, LogEntry};
+use crate::{ledger, signet, vigil};
 
 #[cfg(feature = "presence")]
 use crate::presence::PresenceSignal;
@@ -46,20 +49,7 @@ pub struct Atlas {
     pending_summons: VecDeque<Summons>,
 }
 
-fn normalize_windows_path(path: &str) -> String {
-    fn is_drive_root(p: &str) -> bool {
-        let b = p.as_bytes();
-        b.len() == 3 && b[1] == b':' && b[2] == b'\\'
-    }
-
-    let mut out = path.trim().replace('/', "\\");
-    while out.ends_with('\\') && !is_drive_root(&out) {
-        out.pop();
-    }
-    out
-}
-
-fn dedupe_wards(wards: Vec<crate::decree::WardConfig>) -> Vec<crate::decree::WardConfig> {
+fn dedupe_wards(wards: Vec<WardConfig>) -> Vec<WardConfig> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for mut ward in wards {
@@ -74,7 +64,7 @@ fn dedupe_wards(wards: Vec<crate::decree::WardConfig>) -> Vec<crate::decree::War
 }
 
 fn merge_ward_paths_into_signet(paths: impl IntoIterator<Item = String>) {
-    let mut cfg = crate::signet::load().unwrap_or_default();
+    let mut cfg = signet::load().unwrap_or_default();
     let before = cfg.trusted_paths.len();
     for p in paths {
         if !p.is_empty() {
@@ -82,8 +72,8 @@ fn merge_ward_paths_into_signet(paths: impl IntoIterator<Item = String>) {
         }
     }
     if cfg.trusted_paths.len() != before {
-        let _ = crate::signet::save(&cfg);
-        crate::signet::reload_cache();
+        let _ = signet::save(&cfg);
+        signet::reload_cache();
     }
 }
 
@@ -233,7 +223,7 @@ impl Atlas {
         forge_cmd_rx: &mut mpsc::Receiver<ForgeCommand>,
         shutdown_rx: &mut oneshot::Receiver<()>,
         log_broadcast: tokio::sync::broadcast::Sender<LogEntry>,
-        filter: crate::filter::ArbiterFilter,
+        filter: ArbiterFilter,
     ) {
         info!("Atlas: run loop started");
 
@@ -247,7 +237,7 @@ impl Atlas {
                     }
                     #[cfg(feature = "vigil-keys")]
                     {
-                        let _ = crate::vigil::keys::unregister_all_hotkeys();
+                        let _ = vigil::keys::unregister_all_hotkeys();
                     }
                     if let Some(tx) = self.active_abort.take() {
                         let _ = tx.send(());
@@ -286,22 +276,22 @@ impl Atlas {
                             self.reset_state(&log_broadcast, "Engine reset automatically due to rule definition changes.");
 
                             // 1. Update the Ledger on disk
-                            let mut ledger = crate::ledger::load().unwrap_or_else(|e| {
+                            let mut ledger = ledger::load().unwrap_or_else(|e| {
                                 error!("Atlas: failed to load ledger for save: {}", e);
-                                crate::ledger::ArbiterLedger::default()
+                                ledger::ArbiterLedger::default()
                             });
 
                             // Update or insert
                             if let Some(existing) = ledger.decrees.iter_mut().find(|o| o.id == def.id) {
                                 #[cfg(feature = "vigil-keys")]
-                                if let crate::ledger::SummonsDef::Hotkey { combo } = &existing.summons {
-                                    let _ = crate::vigil::keys::unregister_hotkey(combo.clone());
+                                if let ledger::SummonsDef::Hotkey { combo } = &existing.summons {
+                                    let _ = vigil::keys::unregister_hotkey(combo.clone());
                                 }
                                 *existing = def.clone();
                             } else {
                                 ledger.decrees.push(def.clone());
                             }
-                            if let Err(e) = crate::ledger::save(&ledger) {
+                            if let Err(e) = ledger::save(&ledger) {
                                 error!(%e, "Atlas: Failed to save ledger after updating decree");
                             }
 
@@ -315,7 +305,7 @@ impl Atlas {
                             context.insert("timestamp_local", &chrono::Local::now().format("%m/%d/%Y %I:%M %p").to_string());
 
                             let summons = match &def.summons {
-                                crate::ledger::SummonsDef::FileCreated { ward_id, pattern, recursive } => {
+                                ledger::SummonsDef::FileCreated { ward_id, pattern, recursive } => {
                                     let normalized_ward_id = normalize_windows_path(ward_id);
                                     let mut ward_exists = false;
                                     if let Some(w) = ledger.wards.iter_mut().find(|w| normalize_windows_path(&w.path.to_string_lossy()) == normalized_ward_id) {
@@ -328,23 +318,23 @@ impl Atlas {
                                             if let Some(stop_tx) = self.active_watchers.get(&normalized_ward_id) {
                                                 let _ = stop_tx.send(());
                                             }
-                                            let new_stop_tx = crate::vigil::fs::spawn_watcher(w.clone(), filter.clone(), vigil_tx.clone());
+                                            let new_stop_tx = vigil::fs::spawn_watcher(w.clone(), filter.clone(), vigil_tx.clone());
                                             self.active_watchers.insert(normalized_ward_id.clone(), new_stop_tx);
                                         }
                                     }
 
                                     if !ward_exists && !normalized_ward_id.is_empty() {
                                         info!(path = %normalized_ward_id, "Atlas: path not found in Wards, creating new entry");
-                                        let new_ward = crate::decree::WardConfig {
+                                        let new_ward = WardConfig {
                                             id: normalized_ward_id.clone(),
                                             path: std::path::PathBuf::from(&normalized_ward_id),
                                             pattern: "*".into(),
-                                            layer: crate::decree::WardLayer::Surface,
+                                            layer: WardLayer::Surface,
                                             recursive: *recursive,
                                         };
                                         ledger.wards.push(new_ward.clone());
-                                        let _ = crate::ledger::save(&ledger);
-                                        let stop_tx = crate::vigil::fs::spawn_watcher(new_ward, filter.clone(), vigil_tx.clone());
+                                        let _ = ledger::save(&ledger);
+                                        let stop_tx = vigil::fs::spawn_watcher(new_ward, filter.clone(), vigil_tx.clone());
                                         self.active_watchers.insert(normalized_ward_id.clone(), stop_tx);
                                     }
 
@@ -361,19 +351,19 @@ impl Atlas {
                                         continue;
                                     }
                                 }
-                                crate::ledger::SummonsDef::Hotkey { combo } => {
-                                    let _ = crate::vigil::keys::register_hotkey(combo.clone(), vigil_tx.clone());
+                                ledger::SummonsDef::Hotkey { combo } => {
+                                    let _ = vigil::keys::register_hotkey(combo.clone(), vigil_tx.clone());
                                     Summons::Hotkey {
                                         combo: combo.clone(),
                                         context,
                                     }
                                 }
-                                crate::ledger::SummonsDef::ProcessAppeared { name } => {
+                                ledger::SummonsDef::ProcessAppeared { name } => {
                                     let proc_key = format!("proc:{name}");
                                     match self.active_watchers.entry(proc_key) {
                                         std::collections::hash_map::Entry::Vacant(e) => {
                                             info!(%name, "Atlas: spawning new process watcher");
-                                            let stop_tx = crate::vigil::sys::spawn_watcher(name.clone(), vigil_tx.clone());
+                                            let stop_tx = vigil::sys::spawn_watcher(name.clone(), vigil_tx.clone());
                                             e.insert(stop_tx);
                                         }
                                         std::collections::hash_map::Entry::Occupied(_) => {
@@ -385,17 +375,17 @@ impl Atlas {
                                         context,
                                     }
                                 }
-                                crate::ledger::SummonsDef::Clipboard => {
+                                ledger::SummonsDef::Clipboard => {
                                     #[cfg(feature = "vigil-clipboard")]
                                     {
                                         self.active_watchers.entry("clipboard".to_string()).or_insert_with(|| {
                                             info!("Atlas: spawning new clipboard watcher");
-                                            crate::vigil::clipboard::spawn_watcher(vigil_tx.clone())
+                                            vigil::clipboard::spawn_watcher(vigil_tx.clone())
                                         });
                                     }
                                     Summons::Clipboard { context }
                                 }
-                                crate::ledger::SummonsDef::Manual => Summons::Manual {
+                                ledger::SummonsDef::Manual => Summons::Manual {
                                     context,
                                 },
                             };
@@ -419,12 +409,12 @@ impl Atlas {
                         ForgeCommand::SaveWards(wards) => {
                             info!("Atlas: received SaveWards IPC command");
                             self.reset_state(&log_broadcast, "Engine reset automatically due to ward definition changes.");
-                            let mut ledger = crate::ledger::load().unwrap_or_else(|e| {
+                            let mut ledger = ledger::load().unwrap_or_else(|e| {
                                 warn!(%e, "Atlas: Failed to load ledger, using default");
-                                crate::ledger::ArbiterLedger::default()
+                                ledger::ArbiterLedger::default()
                             });
                             ledger.wards = dedupe_wards(wards);
-                            if let Err(e) = crate::ledger::save(&ledger) {
+                            if let Err(e) = ledger::save(&ledger) {
                                 error!(%e, "Atlas: Failed to save ledger after updating wards");
                             }
                             merge_ward_paths_into_signet(
@@ -439,7 +429,7 @@ impl Atlas {
 
                             info!("Atlas: booting new ward monitors");
                             for ward in &ledger.wards {
-                                let stop_tx = crate::vigil::fs::spawn_watcher(ward.clone(), filter.clone(), vigil_tx.clone());
+                                let stop_tx = vigil::fs::spawn_watcher(ward.clone(), filter.clone(), vigil_tx.clone());
                                 self.active_watchers.insert(normalize_windows_path(&ward.path.to_string_lossy()), stop_tx);
                             }
 
@@ -454,15 +444,15 @@ impl Atlas {
                         ForgeCommand::SaveSignet(cfg) => {
                             info!("Atlas: received SaveSignet IPC command");
                             self.reset_state(&log_broadcast, "Engine reset automatically due to Signet constraint changes.");
-                            let _ = crate::signet::save(&cfg);
-                            crate::signet::reload_cache();
+                            let _ = signet::save(&cfg);
+                            signet::reload_cache();
 
                             // Re-apply environment to ensure mapping limits are updated.
                             // The runner reads mapped environment at execution, so live updates
                             // take effect immediately on next decree run.
 
                             // Sync Windows Startup Registry
-                            if let Err(e) = crate::signet::sync_startup_registry(cfg.launch_on_startup) {
+                            if let Err(e) = signet::sync_startup_registry(cfg.launch_on_startup) {
                                 error!(%e, "Atlas: failed to sync startup registry");
                             }
 
@@ -476,7 +466,7 @@ impl Atlas {
                         }
                         ForgeCommand::ReloadWards => {
                             info!("Atlas: reloading Signet configuration (Live)");
-                            crate::signet::reload_cache();
+                            signet::reload_cache();
                             let _ = log_broadcast.send(LogEntry {
                                 time: chrono::Utc::now().to_rfc3339(),
                                 tag: "SIGNT".into(),
@@ -488,27 +478,27 @@ impl Atlas {
                         ForgeCommand::RemoveDecree { decree_id } => {
                             info!(%decree_id, "Atlas: received RemoveDecree command");
                             self.reset_state(&log_broadcast, "Engine reset automatically due to rule definition changes.");
-                            let mut ledger = crate::ledger::load().unwrap_or_else(|e| {
+                            let mut ledger = ledger::load().unwrap_or_else(|e| {
                                 warn!(%e, "Atlas: Failed to load ledger, using default");
-                                crate::ledger::ArbiterLedger::default()
+                                ledger::ArbiterLedger::default()
                             });
                             if let Some(pos) = ledger.decrees.iter().position(|d| d.id.0 == decree_id) {
                                 let removed = ledger.decrees.remove(pos);
-                                let _ = crate::ledger::save(&ledger);
+                                let _ = ledger::save(&ledger);
 
                                 #[cfg(feature = "vigil-keys")]
-                                if let crate::ledger::SummonsDef::Hotkey { combo } = &removed.summons {
-                                    let _ = crate::vigil::keys::unregister_hotkey(combo.clone());
+                                if let ledger::SummonsDef::Hotkey { combo } = &removed.summons {
+                                    let _ = vigil::keys::unregister_hotkey(combo.clone());
                                 }
 
                                 let key = match removed.summons {
-                                    crate::ledger::SummonsDef::FileCreated { ward_id, pattern, .. } => {
+                                    ledger::SummonsDef::FileCreated { ward_id, pattern, .. } => {
                                         format!("FileCreated|{path}|{pattern}", path = normalize_windows_path(&ward_id))
                                     }
-                                    crate::ledger::SummonsDef::Hotkey { combo } => format!("Hotkey|{combo}"),
-                                    crate::ledger::SummonsDef::ProcessAppeared { name } => format!("ProcessAppeared|{name}"),
-                                    crate::ledger::SummonsDef::Clipboard => "Clipboard".to_string(),
-                                    crate::ledger::SummonsDef::Manual => "Manual".to_string(),
+                                    ledger::SummonsDef::Hotkey { combo } => format!("Hotkey|{combo}"),
+                                    ledger::SummonsDef::ProcessAppeared { name } => format!("ProcessAppeared|{name}"),
+                                    ledger::SummonsDef::Clipboard => "Clipboard".to_string(),
+                                    ledger::SummonsDef::Manual => "Manual".to_string(),
                                 };
                                 self.registry.remove(&key);
                                 self.compiled_patterns.remove(&key);
@@ -526,13 +516,13 @@ impl Atlas {
                         }
                         ForgeCommand::RenameDecree { decree_id, label } => {
                             info!(%decree_id, %label, "Atlas: received RenameDecree command");
-                            let mut ledger = crate::ledger::load().unwrap_or_else(|e| {
+                            let mut ledger = ledger::load().unwrap_or_else(|e| {
                                 warn!(%e, "Atlas: Failed to load ledger, using default");
-                                crate::ledger::ArbiterLedger::default()
+                                ledger::ArbiterLedger::default()
                             });
                             if let Some(ord) = ledger.decrees.iter_mut().find(|d| d.id.0 == decree_id) {
                                 ord.label.clone_from(&label);
-                                let _ = crate::ledger::save(&ledger);
+                                let _ = ledger::save(&ledger);
                                 let _ = log_broadcast.send(LogEntry {
                                     time: chrono::Utc::now().to_rfc3339(),
                                     tag: "ATLAS".into(),
@@ -592,7 +582,6 @@ impl Atlas {
                         if self.state == EngineState::Executing {
                             #[cfg(feature = "presence")]
                             {
-                                use crate::presence::PresenceSignal;
                                 match signal {
                                     PresenceSignal::MouseInput if self.active_presence_config.ignore_mouse => continue,
                                     PresenceSignal::KeyboardInput if self.active_presence_config.ignore_keyboard => continue,
